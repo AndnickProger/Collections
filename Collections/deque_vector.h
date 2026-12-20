@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstdint>
 #include <memory>
+#include <utility>
+#include <initializer_list>
 
 namespace bice
 {
@@ -13,14 +15,14 @@ namespace bice
     {
     public:
 
-        using value_type                   = TYPE;
-        using size_type                    = std::uint64_t;
-        using difference_type              = std::int64_t;
-        using allocator_type               = ALLOCATOR;
-        using reference                    = TYPE&;
-        using const_reference              = const TYPE&;
-        using pointer                      = TYPE*;
-        using const_pointer                = const TYPE*;
+        using value_type      = TYPE;
+        using size_type       = std::uint64_t;
+        using difference_type = std::int64_t;
+        using allocator_type  = ALLOCATOR;
+        using reference       = TYPE&;
+        using const_reference = const TYPE&;
+        using pointer         = TYPE*;
+        using const_pointer   = const TYPE*;
 
         DequeVector(allocator_type allocator_ = ALLOCATOR()) :
         allocator(allocator_),
@@ -37,23 +39,14 @@ namespace bice
         {
             if (size > 0)
             {
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
-
+                pointer workArray = allocator.allocate(size);
+                pointer workIterator = workArray;
                 try
                 {
-                    workArray = allocator.allocate(size);
-                    workIterator = workArray;
-
-                    for(size_type idx = 0; idx < size; ++idx)
+                    for(size_type idx = 0; idx < size; ++idx, ++workIterator)
                     {
                         new(workIterator) value_type();
-                        ++workIterator;
                     }
-
-                } catch (std::bad_alloc)
-                {
-                    return;
                 } catch (...)
                 {
                     for(auto iter = workArray; iter != workIterator; ++iter)
@@ -61,7 +54,7 @@ namespace bice
                         (*iter).~value_type();
                     }
                     allocator.deallocate(workArray, size);
-                    return;
+                    throw;
                 }
 
                 dequeSize = size;
@@ -80,23 +73,14 @@ namespace bice
         {
             if (size > 0)
             {
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
-
+                pointer workArray = allocator.allocate(size);
+                pointer workIterator = workArray;
                 try
                 {
-                    workArray = allocator.allocate(size);
-                    workIterator = workArray;
-
-                    for(size_type idx = 0; idx < size; ++idx)
+                    for(size_type idx = 0; idx < size; ++idx, ++workIterator)
                     {
                         new(workIterator) value_type(value);
-                        ++workIterator;
                     }
-
-                } catch (std::bad_alloc)
-                {
-                    return;
                 } catch (...)
                 {
                     for(auto iter = workArray; iter != workIterator; ++iter)
@@ -104,7 +88,7 @@ namespace bice
                         (*iter).~value_type();
                     }
                     allocator.deallocate(workArray, size);
-                    return;
+                    throw;
                 }
 
                 dequeSize = size;
@@ -123,31 +107,24 @@ namespace bice
         {
             if (list.size())
             {
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
-
+                pointer workArray = allocator.allocate(list.size());
+                pointer workIterator = workArray;
                 try
                 {
-                    workArray = allocator.allocate(list.size());
-                    workIterator = workArray;
-
-                    for(auto iter = list.begin(); iter != list.end(); ++iter)
+                    for(auto iter = list.begin(); iter != list.end(); ++iter, ++workIterator)
                     {
                         new(workIterator) value_type(*iter);
-                        ++workIterator;
                     }
-                } catch (std::bad_alloc)
-                {
-                    return;
                 } catch (...)
                 {
-                    for(auto iter = workArray; iter != workIterator; ++iter)
+                    for(auto d = workArray; d != workIterator; ++d)
                     {
-                        (*iter).~value_type();
+                        (*d).~value_type();
                     }
                     allocator.deallocate(workArray, list.size());
-                    return;
+                    throw;
                 }
+
                 dequeSize = list.size();
                 beginArray = workArray;
                 endArray = beginArray + dequeSize;
@@ -171,32 +148,25 @@ namespace bice
 
             if (distance > 0)
             {
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
-
+                pointer workArray = allocator.allocate(static_cast<size_type>(distance));
+                pointer workIterator = workArray;
                 try
                 {
-                    workArray = allocator.allocate(distance);
-                    workIterator = workArray;
-
-                    for(auto iter = begin; iter != end; ++iter)
+                    for(auto iter = begin; iter != end; ++iter, ++workIterator)
                     {
                         new(workIterator) value_type(*iter);
-                        ++workIterator;
                     }
-                } catch (std::bad_alloc)
-                {
-                    return;
                 } catch (...)
                 {
-                    for(auto iter = workArray; iter != workIterator; ++iter)
+                    for(auto d = workArray; d != workIterator; ++d)
                     {
-                        (*iter).~value_type();
+                        (*d).~value_type();
                     }
-                    allocator.deallocate(workArray, distance);
-                    return;
+                    allocator.deallocate(workArray, static_cast<size_type>(distance));
+                    throw;
                 }
-                dequeSize = distance;
+
+                dequeSize = static_cast<size_type>(distance);
                 beginArray = workArray;
                 endArray = beginArray + dequeSize;
                 frontPointer = beginArray;
@@ -204,46 +174,36 @@ namespace bice
             }
         }
 
-        DequeVector(const DequeVector<TYPE, ALLOCATOR>& other)
+        DequeVector(const DequeVector<TYPE, ALLOCATOR>& other) :
+        allocator(std::allocator_traits<ALLOCATOR>::select_on_container_copy_construction(other.allocator)),
+        dequeSize{},
+        beginArray{}, endArray{},
+        frontPointer{}, backPointer{}
         {
-            dequeSize = other.dequeSize;
-            beginArray = nullptr;
-            endArray = nullptr;
-            frontPointer = nullptr;
-            backPointer = nullptr;
-            if (dequeSize > 0)
+            if (other.dequeSize > 0)
             {
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
-
+                pointer workArray = allocator.allocate(other.dequeSize);
+                pointer workIterator = workArray;
                 try
                 {
-                    workArray = allocator.allocate(dequeSize);
-                    workIterator = workArray;
+                    const pointer begin = other.frontPointer;
+                    const pointer end = other.backPointer + 1;
 
-                    pointer begin = other.frontPointer;
-                    pointer end = other.backPointer + 1;
-
-                    for(auto iter = begin; iter != end; ++iter)
+                    for(auto iter = begin; iter != end; ++iter, ++workIterator)
                     {
                         new(workIterator) value_type(*iter);
-                        ++workIterator;
                     }
-
-                }catch (std::bad_alloc)
-                {
-                    dequeSize = 0;
-                    return;
                 } catch (...)
                 {
-                    for(auto iter = workArray; iter != workIterator; ++iter)
+                    for(auto d = workArray; d != workIterator; ++d)
                     {
-                        (*iter).~value_type();
+                        (*d).~value_type();
                     }
-                    allocator.deallocate(workArray, dequeSize);
-                    dequeSize = 0;
-                    return;
+                    allocator.deallocate(workArray, other.dequeSize);
+                    throw;
                 }
+
+                dequeSize = other.dequeSize;
                 beginArray = workArray;
                 endArray = beginArray + dequeSize;
                 frontPointer = beginArray;
@@ -253,18 +213,52 @@ namespace bice
 
         DequeVector<TYPE, ALLOCATOR>& operator = (const DequeVector<TYPE, ALLOCATOR>& other)
         {
-            if (dequeSize == other.dequeSize && dequeSize > 0)
+            if (this == &other)
             {
-                pointer worIterator = frontPointer;
+                return *this;
+            }
+
+            if (other.dequeSize == 0)
+            {
+                // Пустая дека-источник: уничтожаем свои элементы, буфер и ёмкость сохраняем.
+                if (dequeSize > 0)
+                {
+                    const pointer begin = frontPointer;
+                    const pointer end = backPointer + 1;
+                    for(auto iter = begin; iter != end; ++iter)
+                    {
+                        (*iter).~value_type();
+                    }
+                    dequeSize = 0;
+                }
+                if (beginArray != nullptr)
+                {
+                    // Инвариант пустой деки: [frontPointer, backPointer + 1) пуст.
+                    frontPointer = beginArray + 1;
+                    backPointer = beginArray;
+                } else
+                {
+                    frontPointer = nullptr;
+                    backPointer = nullptr;
+                }
+                return *this;
+            }
+
+            if (dequeSize == other.dequeSize)
+            {
+                // Равные размеры: поэлементное присваивание в существующий буфер.
+                pointer workIterator = frontPointer;
                 const pointer begin = other.frontPointer;
                 const pointer end = other.backPointer + 1;
 
                 for(auto iter = begin; iter != end; ++iter)
                 {
-                    *worIterator = *iter;
+                    *workIterator = *iter;
+                    ++workIterator; // было пропущено: копировался только первый элемент
                 }
             } else if (other.dequeSize <= (endArray - beginArray))
             {
+                // Новый размер влезает в текущий буфер: переиспользуем его с начала.
                 const pointer begin = frontPointer;
                 const pointer end = backPointer + 1;
                 for(auto iter = begin; iter != end; ++iter)
@@ -276,10 +270,9 @@ namespace bice
 
                 try
                 {
-                    for(size_type idx = 0; idx < other.dequeSize; ++idx)
+                    for(size_type idx = 0; idx < other.dequeSize; ++idx, ++workIterator)
                     {
                         new(workIterator) value_type(other.frontPointer[idx]);
-                        ++workIterator;
                     }
                 } catch (...)
                 {
@@ -288,15 +281,17 @@ namespace bice
                         (*iter).~value_type();
                     }
                     dequeSize = 0;
-                    frontPointer = beginArray;
+                    frontPointer = beginArray + 1; // согласованное пустое состояние
                     backPointer = beginArray;
                     return *this;
                 }
+
                 dequeSize = other.dequeSize;
                 frontPointer = beginArray;
                 backPointer = beginArray + dequeSize - 1;
             } else
             {
+                // Не влезает: освобождаем и выделяем заново под полный размер.
                 if (dequeSize > 0)
                 {
                     const pointer begin = frontPointer;
@@ -319,53 +314,44 @@ namespace bice
                 frontPointer = nullptr;
                 backPointer = nullptr;
 
-                if (dequeSize > 0)
+                pointer workArray = allocator.allocate(dequeSize);
+                pointer workIterator = workArray;
+                try
                 {
-                    pointer workArray{nullptr};
-                    pointer workIterator{nullptr};
+                    const pointer begin = other.frontPointer;
+                    const pointer end = other.backPointer + 1;
 
-                    try
+                    for(auto iter = begin; iter != end; ++iter, ++workIterator)
                     {
-                        workArray = allocator.allocate(dequeSize);
-                        workIterator = workArray;
-                        const pointer begin = other.frontPointer;
-                        const pointer end = other.backPointer + 1;
-
-                        for(auto iter = begin; iter != end; ++iter)
-                        {
-                            new(workIterator) value_type(*iter);
-                            ++workIterator;
-                        }
-                    } catch (std::bad_alloc)
-                    {
-                        dequeSize = 0;
-                        return *this;
-                    } catch (...)
-                    {
-                        for(auto iter = workArray; iter != workIterator; ++iter)
-                        {
-                            (*iter).~value_type();
-                        }
-                        allocator.deallocate(workArray, dequeSize);
-                        dequeSize = 0;
-                        return *this;
+                        new(workIterator) value_type(*iter);
                     }
-
-                    beginArray = workArray;
-                    endArray = beginArray + dequeSize;
-                    frontPointer = beginArray;
-                    backPointer = endArray - 1;
+                } catch (...)
+                {
+                    for(auto d = workArray; d != workIterator; ++d)
+                    {
+                        (*d).~value_type();
+                    }
+                    allocator.deallocate(workArray, dequeSize);
+                    dequeSize = 0;
+                    return *this;
                 }
+
+                beginArray = workArray;
+                endArray = beginArray + dequeSize;
+                frontPointer = beginArray;
+                backPointer = endArray - 1;
             }
+
             return *this;
         }
 
         DequeVector(DequeVector<TYPE, ALLOCATOR>&& other) noexcept :
-        dequeSize(std::move(other.dequeSize)),
-        beginArray(std::move(other.beginArray)),
-        endArray(std::move(other.endArray)),
-        frontPointer(std::move(other.frontPointer)),
-        backPointer(std::move(other.backPointer))
+        allocator(std::move(other.allocator)),
+        dequeSize(other.dequeSize),
+        beginArray(other.beginArray),
+        endArray(other.endArray),
+        frontPointer(other.frontPointer),
+        backPointer(other.backPointer)
         {
             other.dequeSize = 0;
             other.beginArray = nullptr;
@@ -376,6 +362,11 @@ namespace bice
 
         DequeVector<TYPE, ALLOCATOR>& operator = (DequeVector<TYPE, ALLOCATOR>&& other) noexcept
         {
+            if (this == &other) // самоприсваивание: без проверки было UB
+            {
+                return *this;
+            }
+
             if (dequeSize > 0)
             {
                 const pointer begin = frontPointer;
@@ -392,11 +383,11 @@ namespace bice
                 allocator.deallocate(beginArray, capacity);
             }
 
-            dequeSize = std::move(other.dequeSize);
-            beginArray = std::move(other.beginArray);
-            endArray = std::move(other.endArray);
-            frontPointer = std::move(other.frontPointer);
-            backPointer = std::move(other.backPointer);
+            dequeSize = other.dequeSize;
+            beginArray = other.beginArray;
+            endArray = other.endArray;
+            frontPointer = other.frontPointer;
+            backPointer = other.backPointer;
 
             other.dequeSize = 0;
             other.beginArray = nullptr;
@@ -407,7 +398,7 @@ namespace bice
             return *this;
         }
 
-        virtual ~DequeVector()
+        ~DequeVector() // без virtual: value-тип
         {
             if (dequeSize > 0)
             {
@@ -443,6 +434,11 @@ namespace bice
 
         [[nodiscard]] inline size_type back_capacity() const noexcept
         {
+            // 0 - 0 - 1 в unsigned давал гигантский мусор на пустой деке.
+            if (beginArray == nullptr)
+            {
+                return 0;
+            }
             return endArray - backPointer - 1;
         }
 
@@ -522,29 +518,47 @@ namespace bice
             {
                 const size_type capacity = endArray - beginArray;
                 const size_type newCapacity = capacity + newFrontCapacity - frontCapacity;
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
+
+                pointer workArray = allocator.allocate(newCapacity);
+                pointer workIterator = workArray + newFrontCapacity;
+
+                const pointer moveBegin = frontPointer;
+                const pointer moveEnd = backPointer + 1;
+                pointer moved = moveBegin;
 
                 try
                 {
-                    workArray = allocator.allocate(newCapacity);
-                } catch (std::bad_alloc)
+                    for(auto iter = moveBegin; iter != moveEnd; ++iter, ++moved)
+                    {
+                        new(workIterator) value_type(std::move(*iter));
+                        ++workIterator;
+                    }
+                } catch (...)
                 {
-                    return;
+                    // Откат: построенное — уничтожить, перемещённые-из — уничтожить,
+                    // живой остаток остаётся в старом буфере.
+                    for(auto d = workArray + newFrontCapacity; d != workIterator; ++d)
+                    {
+                        (*d).~value_type();
+                    }
+                    allocator.deallocate(workArray, newCapacity);
+
+                    for(auto iter = moveBegin; iter != moved; ++iter)
+                    {
+                        (*iter).~value_type();
+                    }
+                    frontPointer = moved;
+                    dequeSize = static_cast<size_type>(moveEnd - moved);
+                    throw;
                 }
 
-                workIterator = workArray + newFrontCapacity;
-
-                const pointer begin = frontPointer;
-                const pointer end = backPointer + 1;
-
-                for(auto iter = begin; iter != end; ++iter)
+                // Перемещённые-из элементы уничтожаем перед освобождением памяти.
+                for(auto iter = moveBegin; iter != moveEnd; ++iter)
                 {
-                    new(workIterator) value_type(std::move(*iter));
-                    ++workIterator;
+                    (*iter).~value_type();
                 }
+                allocator.deallocate(beginArray, capacity);
 
-                allocator.deallocate(beginArray, (endArray - beginArray));
                 beginArray = workArray;
                 endArray = beginArray + newCapacity;
                 frontPointer = beginArray + newFrontCapacity;
@@ -560,28 +574,53 @@ namespace bice
                 const size_type capacity = endArray - beginArray;
                 const size_type newCapacity = capacity - frontCapacity;
 
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
+                if (dequeSize == 0) // пустая дека: просто освобождаем память
+                {
+                    allocator.deallocate(beginArray, capacity);
+                    beginArray = nullptr;
+                    endArray = nullptr;
+                    frontPointer = nullptr;
+                    backPointer = nullptr;
+                    return;
+                }
+
+                pointer workArray = allocator.allocate(newCapacity);
+                pointer workIterator = workArray;
+
+                const pointer moveBegin = frontPointer;
+                const pointer moveEnd = backPointer + 1;
+                pointer moved = moveBegin;
 
                 try
                 {
-                    workArray = allocator.allocate(newCapacity);
-                } catch (std::bad_alloc)
+                    for(auto iter = moveBegin; iter != moveEnd; ++iter, ++moved)
+                    {
+                        new(workIterator) value_type(std::move(*iter));
+                        ++workIterator;
+                    }
+                } catch (...)
                 {
-                    return;
+                    for(auto d = workArray; d != workIterator; ++d)
+                    {
+                        (*d).~value_type();
+                    }
+                    allocator.deallocate(workArray, newCapacity);
+
+                    for(auto iter = moveBegin; iter != moved; ++iter)
+                    {
+                        (*iter).~value_type();
+                    }
+                    frontPointer = moved;
+                    dequeSize = static_cast<size_type>(moveEnd - moved);
+                    throw;
                 }
-                workIterator = workArray;
 
-                const pointer begin = frontPointer;
-                const pointer end = backPointer + 1;
-
-                for(auto iter = begin; iter != end; ++iter)
+                for(auto iter = moveBegin; iter != moveEnd; ++iter)
                 {
-                    new(workIterator) value_type(std::move(*iter));
-                    ++workIterator;
+                    (*iter).~value_type();
                 }
-
                 allocator.deallocate(beginArray, capacity);
+
                 beginArray = workArray;
                 endArray = beginArray + newCapacity;
                 frontPointer = beginArray;
@@ -597,29 +636,44 @@ namespace bice
                 const size_type capacity = endArray - beginArray;
                 const size_type newCapacity = capacity + newBackCapacity - backCapacity;
 
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
+                pointer workArray = allocator.allocate(newCapacity);
+                pointer workStart = workArray + newCapacity - newBackCapacity - 1;
+                pointer workIterator = workStart;
+
+                const pointer moveBegin = frontPointer;
+                const pointer moveEnd = backPointer; // заполняем с хвоста к голове
+                pointer moved = moveEnd;
 
                 try
                 {
-                    workArray = allocator.allocate(newCapacity);
-                } catch (std::bad_alloc)
+                    for(auto iter = moveEnd; iter != moveBegin - 1; --iter, --moved)
+                    {
+                        new(workIterator) value_type(std::move(*iter));
+                        --workIterator;
+                    }
+                } catch (...)
                 {
-                    return;
+                    for(auto d = workIterator + 1; d != workStart + 1; ++d)
+                    {
+                        (*d).~value_type();
+                    }
+                    allocator.deallocate(workArray, newCapacity);
+
+                    for(auto iter = moved + 1; iter != moveEnd + 1; ++iter)
+                    {
+                        (*iter).~value_type();
+                    }
+                    backPointer = moved;
+                    dequeSize = static_cast<size_type>(moved - moveBegin + 1);
+                    throw;
                 }
 
-                workIterator = workArray + newCapacity - newBackCapacity - 1;
-
-                const pointer begin = backPointer;
-                const pointer end = frontPointer - 1;
-
-                for(auto iter = begin; iter != end; --iter)
+                for(auto iter = moveBegin; iter != moveEnd + 1; ++iter)
                 {
-                    new(workIterator) value_type(std::move(*iter));
-                    --workIterator;
+                    (*iter).~value_type();
                 }
-
                 allocator.deallocate(beginArray, capacity);
+
                 beginArray = workArray;
                 endArray = beginArray + newCapacity;
                 frontPointer = workIterator + 1;
@@ -636,29 +690,53 @@ namespace bice
                 const size_type newCapacity = capacity - backCapacity;
                 const size_type frontCapacity = frontPointer - beginArray;
 
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
-
-                try
+                if (dequeSize == 0) // пустая дека: просто освобождаем память
                 {
-                    workArray = allocator.allocate(newCapacity);
-                } catch (std::bad_alloc)
-                {
+                    allocator.deallocate(beginArray, capacity);
+                    beginArray = nullptr;
+                    endArray = nullptr;
+                    frontPointer = nullptr;
+                    backPointer = nullptr;
                     return;
                 }
 
-                workIterator = workArray + frontCapacity;
+                pointer workArray = allocator.allocate(newCapacity);
+                pointer workIterator = workArray + frontCapacity;
 
-                const pointer begin = frontPointer;
-                const pointer end = backPointer + 1;
+                const pointer moveBegin = frontPointer;
+                const pointer moveEnd = backPointer + 1;
+                pointer moved = moveBegin;
 
-                for(auto iter = begin; iter != end; ++iter)
+                try
                 {
-                    new(workIterator) value_type(std::move(*iter));
-                    ++workIterator;
+                    for(auto iter = moveBegin; iter != moveEnd; ++iter, ++moved)
+                    {
+                        new(workIterator) value_type(std::move(*iter));
+                        ++workIterator;
+                    }
+                } catch (...)
+                {
+                    for(auto d = workArray + frontCapacity; d != workIterator; ++d)
+                    {
+                        (*d).~value_type();
+                    }
+                    allocator.deallocate(workArray, newCapacity);
+
+                    for(auto iter = moveBegin; iter != moved; ++iter)
+                    {
+                        (*iter).~value_type();
+                    }
+                    frontPointer = moved;
+                    dequeSize = static_cast<size_type>(moveEnd - moved);
+                    throw;
                 }
 
+                for(auto iter = moveBegin; iter != moveEnd; ++iter)
+                {
+                    (*iter).~value_type();
+                }
                 allocator.deallocate(beginArray, capacity);
+
                 beginArray = workArray;
                 endArray = beginArray + newCapacity;
                 frontPointer = beginArray + frontCapacity;
@@ -670,20 +748,15 @@ namespace bice
         {
             if (dequeSize == 0 && beginArray == nullptr)
             {
-                pointer workArray{nullptr};
-
+                pointer workArray = allocator.allocate(1);
                 try
                 {
-                    workArray = allocator.allocate(1);
                     new(workArray) value_type(value);
-                } catch (std::bad_alloc)
-                {
-                    return;
                 } catch (...)
                 {
-                    (*workArray).~value_type();
+                    // Объект не был построен — деструктор звать нельзя, только память.
                     allocator.deallocate(workArray, 1);
-                    return;
+                    throw;
                 }
                 dequeSize = 1;
                 beginArray = workArray;
@@ -699,24 +772,18 @@ namespace bice
             {
                 if (capacity == 1)
                 {
-                    reserve_front((2));
+                    reserve_front(2);
                 } else if (capacity == 2)
                 {
                     reserve_front(4);
                 } else
                 {
-                    reserve_front(capacity * 1.5);
+                    reserve_front(capacity + capacity / 2);
                 }
             }
 
             pointer workIterator = frontPointer - 1;
-            try
-            {
-                new(workIterator) value_type(value);
-            } catch (...)
-            {
-                return;
-            }
+            new(workIterator) value_type(value); // при броске состояние деки не меняется
             ++dequeSize;
             --frontPointer;
         }
@@ -725,17 +792,15 @@ namespace bice
         {
             if (dequeSize == 0 && beginArray == nullptr)
             {
-                pointer workArray{nullptr};
-
+                pointer workArray = allocator.allocate(1);
                 try
                 {
-                    workArray = allocator.allocate(1);
-                } catch (std::bad_alloc)
+                    new(workArray) value_type(std::move(value));
+                } catch (...)
                 {
-                    return;
+                    allocator.deallocate(workArray, 1);
+                    throw;
                 }
-                new(workArray) value_type(std::move(value));
-
                 dequeSize = 1;
                 beginArray = workArray;
                 endArray = beginArray + 1;
@@ -748,15 +813,15 @@ namespace bice
             const size_type capacity = endArray - beginArray;
             if (frontCapacity == 0)
             {
-                if ( capacity == 1)
+                if (capacity == 1)
                 {
-                    reserve_front((2));
+                    reserve_front(2);
                 } else if (capacity == 2)
                 {
                     reserve_front(4);
                 } else
                 {
-                    reserve_front(frontCapacity * 1.5);
+                    reserve_front(capacity + capacity / 2); // было frontCapacity * 1.5 — всегда 0, запись за границей буфера
                 }
             }
 
@@ -767,24 +832,18 @@ namespace bice
         }
 
         template<typename... Args>
-        void emplace_front(Args... args)
+        void emplace_front(Args&&... args)
         {
             if (dequeSize == 0 && beginArray == nullptr)
             {
-                pointer workArray{nullptr};
-
+                pointer workArray = allocator.allocate(1);
                 try
                 {
-                    workArray = allocator.allocate(1);
                     new(workArray) value_type(std::forward<Args>(args)...);
-                } catch (std::bad_alloc)
-                {
-                    return;
                 } catch (...)
                 {
-                    (*workArray).~value_type();
                     allocator.deallocate(workArray, 1);
-                    return;
+                    throw;
                 }
                 dequeSize = 1;
                 beginArray = workArray;
@@ -807,18 +866,12 @@ namespace bice
                     reserve_front(4);
                 } else
                 {
-                    reserve_front(capacity * 1.5);
+                    reserve_front(capacity + capacity / 2);
                 }
             }
 
             pointer workIterator = frontPointer - 1;
-            try
-            {
-                new(workIterator) value_type(std::forward<Args>(args)...);
-            } catch (...)
-            {
-                return;
-            }
+            new(workIterator) value_type(std::forward<Args>(args)...);
             ++dequeSize;
             --frontPointer;
         }
@@ -837,20 +890,14 @@ namespace bice
         {
             if (dequeSize == 0 && beginArray == nullptr)
             {
-                pointer workArray{nullptr};
-
+                pointer workArray = allocator.allocate(1);
                 try
                 {
-                    workArray = allocator.allocate(1);
                     new(workArray) value_type(value);
-                } catch (std::bad_alloc)
-                {
-                    return;
                 } catch (...)
                 {
-                    (*workArray).~value_type();
                     allocator.deallocate(workArray, 1);
-                    return;
+                    throw;
                 }
                 dequeSize = 1;
                 beginArray = workArray;
@@ -866,24 +913,18 @@ namespace bice
             {
                 if (capacity == 1)
                 {
-                    reserve_back((2));
+                    reserve_back(2);
                 } else if (capacity == 2)
                 {
                     reserve_back(4);
                 } else
                 {
-                    reserve_back(capacity * 0.5);
+                    reserve_back(capacity / 2);
                 }
             }
 
             pointer workIterator = backPointer + 1;
-            try
-            {
-                new(workIterator) value_type(value);
-            } catch (...)
-            {
-                return;
-            }
+            new(workIterator) value_type(value);
             ++dequeSize;
             ++backPointer;
         }
@@ -892,19 +933,15 @@ namespace bice
         {
             if (dequeSize == 0 && beginArray == nullptr)
             {
-                pointer workArray{nullptr};
-
+                pointer workArray = allocator.allocate(1);
                 try
                 {
-                    workArray = allocator.allocate(1);
-
-                } catch (std::bad_alloc)
+                    new(workArray) value_type(std::move(value));
+                } catch (...)
                 {
-                    return;
+                    allocator.deallocate(workArray, 1);
+                    throw;
                 }
-
-                new(workArray) value_type(std::move(value));
-
                 dequeSize = 1;
                 beginArray = workArray;
                 endArray = beginArray + 1;
@@ -919,13 +956,13 @@ namespace bice
             {
                 if (capacity == 1)
                 {
-                    reserve_back((2));
+                    reserve_back(2);
                 } else if (capacity == 2)
                 {
                     reserve_back(4);
                 } else
                 {
-                    reserve_back(capacity * 0.5);
+                    reserve_back(capacity / 2);
                 }
             }
 
@@ -936,24 +973,18 @@ namespace bice
         }
 
         template<typename... Args>
-        void emplace_back(Args... args)
+        void emplace_back(Args&&... args)
         {
             if (dequeSize == 0 && beginArray == nullptr)
             {
-                pointer workArray{nullptr};
-
+                pointer workArray = allocator.allocate(1);
                 try
                 {
-                    workArray = allocator.allocate(1);
                     new(workArray) value_type(std::forward<Args>(args)...);
-                } catch (std::bad_alloc)
-                {
-                    return;
                 } catch (...)
                 {
-                    (*workArray).~value_type();
                     allocator.deallocate(workArray, 1);
-                    return;
+                    throw;
                 }
                 dequeSize = 1;
                 beginArray = workArray;
@@ -969,24 +1000,18 @@ namespace bice
             {
                 if (capacity == 1)
                 {
-                    reserve_back((2));
+                    reserve_back(2);
                 } else if (capacity == 2)
                 {
                     reserve_back(4);
                 } else
                 {
-                    reserve_back(capacity * 0.5);
+                    reserve_back(capacity / 2);
                 }
             }
 
             pointer workIterator = backPointer + 1;
-            try
-            {
-                new(workIterator) value_type(std::forward<Args>(args)...);
-            } catch (...)
-            {
-                return;
-            }
+            new(workIterator) value_type(std::forward<Args>(args)...);
             ++dequeSize;
             ++backPointer;
         }
@@ -1001,7 +1026,7 @@ namespace bice
             }
         }
 
-        void swap(DequeVector<TYPE, ALLOCATOR>& other)
+        void swap(DequeVector<TYPE, ALLOCATOR>& other) noexcept
         {
             const auto tempSize = dequeSize;
             const auto tempBegin = beginArray;
@@ -1022,7 +1047,8 @@ namespace bice
             other.backPointer = tempBack;
         }
 
-        [[nodiscard]] bool operator == (const DequeVector<TYPE, ALLOCATOR>& other) const noexcept
+        // noexcept убран: сравнение элементов пользовательского типа может бросить.
+        [[nodiscard]] bool operator == (const DequeVector<TYPE, ALLOCATOR>& other) const
         {
             bool equal = true;
 
@@ -1045,7 +1071,7 @@ namespace bice
             return equal;
         }
 
-        [[nodiscard]] bool operator != (const DequeVector<TYPE, ALLOCATOR>& other) const noexcept
+        [[nodiscard]] bool operator != (const DequeVector<TYPE, ALLOCATOR>& other) const
         {
             bool equal = false;
 
@@ -1068,7 +1094,7 @@ namespace bice
             return equal;
         }
 
-        [[nodiscard]] bool operator >= (const DequeVector<TYPE, ALLOCATOR>& other) const noexcept
+        [[nodiscard]] bool operator >= (const DequeVector<TYPE, ALLOCATOR>& other) const
         {
             bool equal;
 
@@ -1136,7 +1162,7 @@ namespace bice
             return equal;
         }
 
-        [[nodiscard]] bool operator > (const DequeVector<TYPE, ALLOCATOR>& other) const noexcept
+        [[nodiscard]] bool operator > (const DequeVector<TYPE, ALLOCATOR>& other) const
         {
             bool equal;
 
@@ -1202,7 +1228,7 @@ namespace bice
             return equal;
         }
 
-        [[nodiscard]] bool operator <= (const DequeVector<TYPE, ALLOCATOR>& other) const noexcept
+        [[nodiscard]] bool operator <= (const DequeVector<TYPE, ALLOCATOR>& other) const
         {
             bool equal;
 
@@ -1268,7 +1294,7 @@ namespace bice
             return equal;
         }
 
-        [[nodiscard]] bool operator < (const DequeVector<TYPE, ALLOCATOR>& other) const noexcept
+        [[nodiscard]] bool operator < (const DequeVector<TYPE, ALLOCATOR>& other) const
         {
             bool equal;
 
