@@ -3,10 +3,9 @@
 
 #include <stdexcept>
 #include <cstdint>
-#include <cstdlib>
-#include <ostream>
-#include <iostream>
 #include <memory>
+#include <utility>
+#include <initializer_list>
 
 namespace th_pool
 {
@@ -14,14 +13,14 @@ namespace th_pool
     class VectorQueue {
     public:
 
-        using value_type = TYPE;
-        using size_type = std::uint64_t;
+        using value_type      = TYPE;
+        using size_type       = std::uint64_t;
         using difference_type = std::int64_t;
-        using allocator_type = ALLOCATOR;
-        using reference = TYPE &;
+        using allocator_type  = ALLOCATOR;
+        using reference       = TYPE &;
         using const_reference = const TYPE &;
-        using pointer = TYPE *;
-        using const_pointer = const TYPE *;
+        using pointer         = TYPE *;
+        using const_pointer   = const TYPE *;
 
         VectorQueue(allocator_type allocator_ = allocator_type()) :
                 allocator(allocator_),
@@ -34,24 +33,19 @@ namespace th_pool
                 queueSize{},
                 beginArray{}, endArray{},
                 frontPtr{}, backPtr{} {
-            pointer workArray{nullptr};
+            // Если конструктор элемента бросит — объекта не было, деструктор звать нельзя.
+            beginArray = allocator.allocate(1);
             try {
-                workArray = allocator.allocate(1);
-                new(workArray) value_type(value);
-            } catch (std::bad_alloc) {
-                workArray = nullptr;
-                return;
+                new(beginArray) value_type(value);
             } catch (...) {
-                (*workArray).~value_type();
-                allocator.deallocate(workArray, 1);
-                workArray = nullptr;
-                return;
+                allocator.deallocate(beginArray, 1);
+                beginArray = nullptr;
+                throw;
             }
             queueSize = 1;
-            beginArray = workArray;
-            endArray = beginArray + 1;
-            frontPtr = beginArray;
-            backPtr = frontPtr;
+            endArray  = beginArray + 1;
+            frontPtr  = beginArray;
+            backPtr   = frontPtr;
         }
 
         VectorQueue(std::initializer_list<value_type> list, allocator_type allocator_ = allocator_type()) :
@@ -59,33 +53,25 @@ namespace th_pool
                 queueSize{},
                 beginArray{}, endArray{},
                 frontPtr{}, backPtr{} {
-            pointer workArray{nullptr};
-            pointer workIterator{nullptr};
-
-            try {
-                workArray = allocator.allocate(list.size());
-                workIterator = workArray;
-                for (auto iter = list.begin(); iter != list.end(); ++iter) {
-                    new(workIterator) value_type(*iter);
-                    ++workIterator;
-                }
-
-            } catch (std::bad_alloc) {
-                workArray = nullptr;
-                return;
-            } catch (...) {
-                for (auto iter = workArray; iter != workIterator; ++iter) {
-                    (*iter).~value_type();
-                }
-                allocator.deallocate(workArray, list.size());
-                workArray = nullptr;
-                return;
+            if (list.empty()) {
+                return; // пустой список — пустая очередь, без указателя "перед началом"
             }
+
+            beginArray = allocator.allocate(list.size());
+            pointer dst = beginArray;
+            try {
+                for (const value_type &item : list) {
+                    new(dst) value_type(item);
+                    ++dst;
+                }
+            } catch (...) {
+                finishFailedConstruction(dst);
+            }
+
             queueSize = list.size();
-            beginArray = workArray;
-            endArray = beginArray + queueSize;
-            frontPtr = beginArray;
-            backPtr = frontPtr + queueSize - 1;
+            endArray  = beginArray + queueSize;
+            frontPtr  = beginArray;
+            backPtr   = endArray - 1;
         }
 
         template<typename ITERATOR>
@@ -95,915 +81,346 @@ namespace th_pool
                 beginArray{}, endArray{},
                 frontPtr{}, backPtr{} {
             difference_type distance{0};
-            for (auto iter = begin; iter != end; ++iter) {
+            for (ITERATOR iter = begin; iter != end; ++iter) {
                 ++distance;
             }
 
-            if (distance > 0) {
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
-                try {
-                    workArray = allocator.allocate(distance);
-                    workIterator = workArray;
-                    for (auto iter = begin; iter != end; ++iter) {
-                        new(workIterator) value_type(*iter);
-                        ++workIterator;
-                    }
-                } catch (std::bad_alloc) {
-                    workArray = nullptr;
-                    return;
-                } catch (...) {
-                    for (auto iter = workArray; iter != workIterator; ++iter) {
-                        (*iter).~value_type();
-                    }
-                    allocator.deallocate(workArray, distance);
-                    workArray = nullptr;
-                    workIterator = nullptr;
-                    return;
-                }
-
-                queueSize = distance;
-                beginArray = workArray;
-                endArray = beginArray + queueSize;
-                frontPtr = beginArray;
-                backPtr = endArray - 1;
-            } else {
-                throw std::out_of_range("The distance between iterators must be positive");
+            // Пустой диапазон теперь допустим: получаем пустую очередь, а не исключение.
+            if (distance == 0) {
+                return;
             }
+
+            beginArray = allocator.allocate(static_cast<size_type>(distance));
+            pointer dst = beginArray;
+            try {
+                for (ITERATOR iter = begin; iter != end; ++iter) {
+                    new(dst) value_type(*iter);
+                    ++dst;
+                }
+            } catch (...) {
+                finishFailedConstruction(dst);
+            }
+
+            queueSize = static_cast<size_type>(distance);
+            endArray  = beginArray + queueSize;
+            frontPtr  = beginArray;
+            backPtr   = endArray - 1;
         }
 
-        VectorQueue(const VectorQueue<TYPE, ALLOCATOR>& other)
-        {
+        VectorQueue(const VectorQueue &other) :
+                allocator(std::allocator_traits<ALLOCATOR>::select_on_container_copy_construction(other.allocator)),
+                queueSize{},
+                beginArray{}, endArray{},
+                frontPtr{}, backPtr{} {
+            if (other.queueSize == 0) {
+                return;
+            }
+
+            beginArray = allocator.allocate(other.queueSize);
+            pointer dst = beginArray;
+            try {
+                for (pointer src = other.frontPtr; src != other.backPtr + 1; ++src, ++dst) {
+                    new(dst) value_type(*src);
+                }
+            } catch (...) {
+                finishFailedConstruction(dst);
+            }
+
             queueSize = other.queueSize;
-            if (queueSize > 0)
-            {
-                pointer workArray{nullptr};
-                pointer workIterator{nullptr};
-
-                try
-                {
-                    workArray = allocator.allocate(queueSize);
-                    workIterator = workArray;
-
-                    pointer begin = other.frontPtr;
-                    pointer end = other.backPtr + 1;
-
-                    for(auto iter = begin; iter != end; ++iter)
-                    {
-                        new(workIterator) value_type(*iter);
-                        ++workIterator;
-                    }
-
-                } catch (std::bad_alloc)
-                {
-                    workArray = nullptr;
-                    queueSize = 0;
-                    beginArray = nullptr;
-                    endArray = nullptr;
-                    frontPtr = nullptr;
-                    backPtr = nullptr;
-                    return;
-                } catch (...)
-                {
-                    for(auto iter = workArray; iter != workIterator; ++iter)
-                    {
-                        (*iter).~value_type();
-                    }
-                    allocator.deallocate(workArray, queueSize);
-                    workArray = nullptr;
-                    queueSize = 0;
-                    beginArray = nullptr;
-                    endArray = nullptr;
-                    frontPtr = nullptr;
-                    backPtr = nullptr;
-                }
-
-                beginArray = workArray;
-                endArray = beginArray + queueSize;
-                frontPtr = beginArray;
-                backPtr = frontPtr + queueSize - 1;
-            } else
-            {
-                beginArray = nullptr;
-                endArray = nullptr;
-                frontPtr = nullptr;
-                backPtr = nullptr;
-            }
+            endArray  = beginArray + queueSize;
+            frontPtr  = beginArray;
+            backPtr   = endArray - 1;
         }
 
-        VectorQueue<TYPE, ALLOCATOR>&operator = (const VectorQueue<TYPE, ALLOCATOR>& other)
-        {
-            if (queueSize == other.queueSize)
-            {
-                pointer workIterator = frontPtr;
-                pointer begin = other.frontPtr;
-                pointer end = other.backPtr + 1;
-
-                try
-                {
-                    for(auto iter = begin; iter != end; ++iter)
-                    {
-                        *workIterator = *iter;
-                        ++workIterator;
-                    }
-                } catch (...)
-                {
-                    for(auto iter = frontPtr; iter != workIterator; ++iter)
-                    {
-                        (*iter).~value_type();
-                    }
-                    queueSize = 0;
-                    frontPtr = beginArray;
-                    backPtr = frontPtr;
-                    return *this;
-                }
-            } else
-            {
-                if (beginArray != nullptr)
-                {
-                    for(auto iter = frontPtr; iter != (backPtr + 1); ++iter)
-                    {
-                        (*iter).~value_type();
-                    }
-                    allocator.deallocate(beginArray, (endArray - beginArray));
-                }
-
-                queueSize = other.queueSize;
-                if (queueSize > 0)
-                {
-                    pointer workArray{nullptr};
-                    pointer workIterator{nullptr};
-
-                    try
-                    {
-                        workArray = allocator.allocate(queueSize);
-                        workIterator = workArray;
-
-                        pointer begin = other.frontPtr;
-                        pointer end = other.backPtr + 1;
-
-                        for(auto iter = begin; iter != end; ++iter)
-                        {
-                            new(workIterator) value_type(*iter);
-                            //*workIterator = *iter;
-                            ++workIterator;
-                        }
-
-                    } catch (std::bad_alloc)
-                    {
-                        workArray = nullptr;
-                        queueSize = 0;
-                        beginArray = nullptr;
-                        endArray = nullptr;
-                        frontPtr = nullptr;
-                        backPtr = nullptr;
-                        return *this;
-                    } catch (...)
-                    {
-                        for(auto iter = workArray; iter != workIterator; ++iter)
-                        {
-                            (*iter).~value_type();
-                        }
-                        allocator.deallocate(workArray, queueSize);
-                        workArray = nullptr;
-                        queueSize = 0;
-                        beginArray = nullptr;
-                        endArray = nullptr;
-                        frontPtr = nullptr;
-                        backPtr = nullptr;
-                        return *this;
-                    }
-                    beginArray = workArray;
-                    endArray = beginArray + queueSize;
-                    frontPtr = beginArray;
-                    backPtr = frontPtr + queueSize - 1;
-                } else
-                {
-                    beginArray = nullptr;
-                    endArray = nullptr;
-                    frontPtr = nullptr;
-                    backPtr = nullptr;
-                }
-            }
-
+        // Copy-and-swap: сильная гарантия исключений, самоприсваивание безопасно.
+        VectorQueue &operator=(const VectorQueue &other) {
+            VectorQueue tmp(other);
+            swap(tmp);
             return *this;
         }
 
-        VectorQueue(VectorQueue<TYPE, ALLOCATOR> &&other) noexcept:
-                queueSize(std::move(other.queueSize)),
-                beginArray(std::move(other.beginArray)),
-                endArray(std::move(other.endArray)),
-                frontPtr(std::move(other.frontPtr)),
-                backPtr(std::move(other.backPtr)) {
+        VectorQueue(VectorQueue &&other) noexcept :
+                allocator(std::move(other.allocator)),
+                queueSize(other.queueSize),
+                beginArray(other.beginArray),
+                endArray(other.endArray),
+                frontPtr(other.frontPtr),
+                backPtr(other.backPtr) {
             other.queueSize = 0;
             other.beginArray = nullptr;
-            other.endArray = nullptr;
-            other.frontPtr = nullptr;
-            other.backPtr = nullptr;
+            other.endArray   = nullptr;
+            other.frontPtr   = nullptr;
+            other.backPtr    = nullptr;
         }
 
-        VectorQueue<TYPE, ALLOCATOR> &operator=(VectorQueue<TYPE, ALLOCATOR> &&other) noexcept
-        {
-            if (beginArray != nullptr)
-            {
-                for(auto iter = frontPtr; iter != (backPtr + 1); ++iter)
-                {
-                    (*iter).~value_type();
-                }
-                allocator.deallocate(beginArray, (endArray - beginArray));
+        VectorQueue &operator=(VectorQueue &&other) noexcept {
+            if (this == &other) {
+                return *this;
             }
-
-            queueSize = std::move(other.queueSize);
-            beginArray = std::move(other.beginArray);
-            endArray = std::move(other.endArray);
-            frontPtr = std::move(other.frontPtr);
-            backPtr = std::move(other.backPtr);
+            clearAndDeallocate();
+            allocator = std::move(other.allocator);
+            queueSize  = other.queueSize;
+            beginArray = other.beginArray;
+            endArray   = other.endArray;
+            frontPtr   = other.frontPtr;
+            backPtr    = other.backPtr;
 
             other.queueSize = 0;
             other.beginArray = nullptr;
-            other.endArray = nullptr;
-            other.frontPtr = nullptr;
-            other.backPtr = nullptr;
-
+            other.endArray   = nullptr;
+            other.frontPtr   = nullptr;
+            other.backPtr    = nullptr;
             return *this;
         }
 
-        virtual ~VectorQueue()
+        ~VectorQueue() // без virtual: value-тип, наследование не предполагается
         {
-            if (beginArray != nullptr)
-            {
-                for(auto iter = frontPtr; iter != (backPtr + 1); ++iter)
-                {
-                    (*iter).~value_type();
-                }
-
-                allocator.deallocate(beginArray, (endArray - beginArray));
-
-                queueSize = 0;
-                beginArray = nullptr;
-                endArray = nullptr;
-                frontPtr = nullptr;
-                backPtr = nullptr;
-            }
+            clearAndDeallocate();
         }
 
-        [[nodiscard]] inline bool empty() const noexcept
-        {
+        [[nodiscard]] bool empty() const noexcept {
             return queueSize == 0;
         }
 
-        [[nodiscard]] inline size_type size() const noexcept
-        {
+        [[nodiscard]] size_type size() const noexcept {
             return queueSize;
         }
 
-        [[nodiscard]] inline reference front()
-        {
-            if (queueSize > 0)
-            {
-                return *frontPtr;
-            } else
-            {
+        [[nodiscard]] reference front() {
+            if (queueSize == 0) {
                 throw std::out_of_range("Queue is empty");
             }
+            return *frontPtr;
         }
 
-        [[nodiscard]] inline const_reference front() const
-        {
-            if (queueSize > 0)
-            {
-                return *frontPtr;
-            } else
-            {
+        [[nodiscard]] const_reference front() const {
+            if (queueSize == 0) {
                 throw std::out_of_range("Queue is empty");
             }
+            return *frontPtr;
         }
 
-        [[nodiscard]] inline reference back()
-        {
-            if (queueSize > 0)
-            {
-                return *backPtr;
-            } else
-            {
+        [[nodiscard]] reference back() {
+            if (queueSize == 0) {
                 throw std::out_of_range("Queue is empty");
             }
+            return *backPtr;
         }
 
-        [[nodiscard]] inline const_reference back() const
-        {
-            if (queueSize > 0)
-            {
-                return *backPtr;
-            } else
-            {
+        [[nodiscard]] const_reference back() const {
+            if (queueSize == 0) {
                 throw std::out_of_range("Queue is empty");
             }
+            return *backPtr;
         }
 
-        void push(const_reference value)
-        {
-            if (queueSize == 0 && beginArray == nullptr)
-            {
-                pointer workArray{nullptr};
-                try
-                {
-                    workArray = allocator.allocate(1);
-                } catch (std::bad_alloc)
-                {
-                    workArray = nullptr;
-                    return;
-                }
-                queueSize = 0;
-                beginArray = workArray;
-                endArray = beginArray + 1;
-                frontPtr = beginArray;
-                backPtr = frontPtr;
-            }
-
-            if (backPtr + 1 == endArray && queueSize > 0)
-            {
-                const difference_type buffer = frontPtr - beginArray;
-                if (buffer > 0)
-                {
-                    for(size_type idx = 0; idx < queueSize; ++idx)
-                    {
-                        beginArray[idx] = std::move(beginArray[idx + buffer]);
-                    }
-                    frontPtr = beginArray;
-                    backPtr = frontPtr + queueSize - 1;
-                } else
-                {
-                    const difference_type capacity = endArray - beginArray;
-                    const difference_type newCapacity = capacity * 2;
-
-                    pointer workArray{nullptr};
-                    pointer workIterator{nullptr};
-                    try
-                    {
-                        workArray = allocator.allocate(newCapacity);
-                    } catch (std::bad_alloc)
-                    {
-                        workArray = nullptr;
-                        return;
-                    }
-                    workIterator = workArray;
-                    for(auto iter = frontPtr; iter != (backPtr + 1); ++iter)
-                    {
-                        new(workIterator) value_type(std::move(*iter));
-                        (*iter).~value_type();
-                        ++workIterator;
-                    }
-
-                    allocator.deallocate(beginArray, capacity);
-                    beginArray = workArray;
-                    endArray = beginArray + newCapacity;
-                    frontPtr = beginArray;
-                    backPtr = frontPtr + queueSize - 1;
-
-                }
-            }
-
-            if (queueSize == 0)
-            {
-                try
-                {
-                    new(frontPtr) value_type(value);
-                } catch (...)
-                {
-                    queueSize = 0;
-                    backPtr = frontPtr;
-                    return;
-                }
-
-                backPtr = frontPtr;
-                queueSize = 1;
-            } else
-            {
-                try
-                {
-                    ++backPtr;
-                    new(backPtr) value_type(value);
-                } catch (...)
-                {
-                    --backPtr;
-                    return;
-                }
-                ++queueSize;
-            }
+        void push(const_reference value) {
+            constructBack(value);
         }
 
-        void push(value_type&& value)
-        {
-            if (queueSize == 0 && beginArray == nullptr)
-            {
-                pointer workArray{nullptr};
-                try
-                {
-                    workArray = allocator.allocate(1);
-                } catch (std::bad_alloc)
-                {
-                    workArray = nullptr;
-                    return;
-                }
-                queueSize = 0;
-                beginArray = workArray;
-                endArray = beginArray + 1;
-                frontPtr = beginArray;
-                backPtr = frontPtr;
-            }
-
-            if (backPtr + 1 == endArray && queueSize > 0)
-            {
-                const difference_type buffer = frontPtr - beginArray;
-                if (buffer > 0)
-                {
-                    for(size_type idx = 0; idx < queueSize; ++idx)
-                    {
-                        beginArray[idx] = std::move(beginArray[idx + buffer]);
-                    }
-                    frontPtr = beginArray;
-                    backPtr = frontPtr + queueSize - 1;
-                } else
-                {
-                    const difference_type capacity = endArray - beginArray;
-                    const difference_type newCapacity = capacity * 2;
-
-                    pointer workArray{nullptr};
-                    pointer workIterator{nullptr};
-                    try
-                    {
-                        workArray = allocator.allocate(newCapacity);
-                    } catch (std::bad_alloc)
-                    {
-                        workArray = nullptr;
-                        return;
-                    }
-                    workIterator = workArray;
-                    for(auto iter = frontPtr; iter != (backPtr + 1); ++iter)
-                    {
-                        new(workIterator) value_type(std::move(*iter));
-                        (*iter).~value_type();
-                        ++workIterator;
-                    }
-
-                    allocator.deallocate(beginArray, capacity);
-                    beginArray = workArray;
-                    endArray = beginArray + newCapacity;
-                    frontPtr = beginArray;
-                    backPtr = frontPtr + queueSize - 1;
-
-                }
-            }
-
-            if (queueSize == 0)
-            {
-                try
-                {
-                    new(frontPtr) value_type(std::move(value));
-                } catch (...)
-                {
-                    queueSize = 0;
-                    backPtr = frontPtr;
-                    return;
-                }
-
-                backPtr = frontPtr;
-                queueSize = 1;
-            } else
-            {
-                try
-                {
-                    ++backPtr;
-                    new(backPtr) value_type(std::move(value));
-                } catch (...)
-                {
-                    --backPtr;
-                    return;
-                }
-                ++queueSize;
-            }
+        void push(value_type &&value) {
+            constructBack(std::move(value));
         }
 
-        void pop()
-        {
-            if (queueSize > 0)
-            {
-                (*frontPtr).~value_type();
+        // Аргументы пересылаем без лишних копий.
+        template<typename... Args>
+        void emplace(Args &&...args) {
+            constructBack(std::forward<Args>(args)...);
+        }
+
+        void pop() {
+            if (queueSize > 0) {
+                frontPtr->~value_type();
                 ++frontPtr;
                 --queueSize;
             }
         }
 
-        void swap(VectorQueue<TYPE, ALLOCATOR>& other)
-        {
-            auto tempSize = queueSize;
-            auto tempBegin = beginArray;
-            auto tempEnd = endArray;
-            auto tempFront = frontPtr;
-            auto tempBack = backPtr;
-
-            queueSize = other.queueSize;
-            beginArray = other.beginArray;
-            endArray = other.endArray;
-            frontPtr = other.frontPtr;
-            backPtr = other.backPtr;
-
-            other.queueSize = tempSize;
-            other.beginArray = tempBegin;
-            other.endArray = tempEnd;
-            other.frontPtr = tempFront;
-            other.backPtr = tempBack;
+        void swap(VectorQueue &other) noexcept {
+            std::swap(allocator,  other.allocator);
+            std::swap(queueSize,  other.queueSize);
+            std::swap(beginArray, other.beginArray);
+            std::swap(endArray,   other.endArray);
+            std::swap(frontPtr,   other.frontPtr);
+            std::swap(backPtr,    other.backPtr);
         }
 
-        template<typename... Args>
-        void emplace(Args... args)
-        {
-            if (queueSize == 0 && beginArray == nullptr)
-            {
-                pointer workArray{nullptr};
-                try
-                {
-                    workArray = allocator.allocate(1);
-                } catch (std::bad_alloc)
-                {
-                    workArray = nullptr;
-                    return;
-                }
-                queueSize = 0;
-                beginArray = workArray;
-                endArray = beginArray + 1;
-                frontPtr = beginArray;
-                backPtr = frontPtr;
-            }
-
-            if (backPtr + 1 == endArray && queueSize > 0)
-            {
-                const difference_type buffer = frontPtr - beginArray;
-                if (buffer > 0)
-                {
-                    for(size_type idx = 0; idx < queueSize; ++idx)
-                    {
-                        beginArray[idx] = std::move(beginArray[idx + buffer]);
-                    }
-                    frontPtr = beginArray;
-                    backPtr = frontPtr + queueSize - 1;
-                } else
-                {
-                    const difference_type capacity = endArray - beginArray;
-                    const difference_type newCapacity = capacity * 2;
-
-                    pointer workArray{nullptr};
-                    pointer workIterator{nullptr};
-                    try
-                    {
-                        workArray = allocator.allocate(newCapacity);
-                    } catch (std::bad_alloc)
-                    {
-                        workArray = nullptr;
-                        return;
-                    }
-                    workIterator = workArray;
-                    for(auto iter = frontPtr; iter != (backPtr + 1); ++iter)
-                    {
-                        new(workIterator) value_type(std::move(*iter));
-                        (*iter).~value_type();
-                        ++workIterator;
-                    }
-
-                    allocator.deallocate(beginArray, capacity);
-                    beginArray = workArray;
-                    endArray = beginArray + newCapacity;
-                    frontPtr = beginArray;
-                    backPtr = frontPtr + queueSize - 1;
-
-                }
-            }
-
-            if (queueSize == 0)
-            {
-                try
-                {
-                    new(frontPtr) value_type(std::forward<Args>(args)...);
-                    //TYPE(std::forward<Args>(args)...)
-                } catch (...)
-                {
-                    queueSize = 0;
-                    backPtr = frontPtr;
-                    return;
-                }
-
-                backPtr = frontPtr;
-                queueSize = 1;
-            } else
-            {
-                try
-                {
-                    ++backPtr;
-                    new(backPtr) value_type(std::forward<Args>(args)...);
-                } catch (...)
-                {
-                    --backPtr;
-                    return;
-                }
-                ++queueSize;
-            }
+        // Все сравнения — константные и через один лексикографический компаратор.
+        [[nodiscard]] bool operator==(const VectorQueue &other) const {
+            return compare(other) == 0;
         }
 
-        [[nodiscard]] bool operator == (const VectorQueue<TYPE, ALLOCATOR>& other)
-        {
-            bool equal = true;
-
-            if (queueSize == other.queueSize)
-            {
-                for(size_type idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        equal = true;
-                        break;
-                    }
-                }
-            } else
-            {
-                equal = false;
-            }
-
-            return equal;
+        [[nodiscard]] bool operator!=(const VectorQueue &other) const {
+            return compare(other) != 0;
         }
 
-        [[nodiscard]] bool operator != (const VectorQueue<TYPE, ALLOCATOR>& other)
-        {
-            bool equal = false;
-
-            if (queueSize == other.queueSize)
-            {
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        equal = true;
-                        break;
-                    }
-                }
-            } else
-            {
-                equal = true;
-            }
-
-            return equal;
+        [[nodiscard]] bool operator<(const VectorQueue &other) const {
+            return compare(other) < 0;
         }
 
-        [[nodiscard]] bool operator >= (const VectorQueue<TYPE, ALLOCATOR>& other)
-        {
-            bool equal;
-
-            if (queueSize == other.queueSize)
-            {
-                equal = true;
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] > other.frontPtr[idx])
-                        {
-                            break;
-                        } else
-                        {
-                            equal = false;
-                            break;
-                        }
-                    }
-                }
-            } else if (queueSize > other.queueSize)
-            {
-                equal = true;
-                for(std::uint64_t idx = 0; idx < other.queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] > other.frontPtr[idx])
-                        {
-                            break;
-                        } else
-                        {
-                            equal = false;
-                            break;
-                        }
-                    }
-                }
-            } else
-            {
-                equal = false;
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] > other.frontPtr[idx])
-                        {
-                            equal = true;
-                            break;
-                        } else
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-
-            return equal;
+        [[nodiscard]] bool operator<=(const VectorQueue &other) const {
+            return compare(other) <= 0;
         }
 
-        [[nodiscard]] bool operator > (const VectorQueue<TYPE, ALLOCATOR>& other)
-        {
-            bool equal;
-
-            if (queueSize == other.queueSize)
-            {
-                equal = false;
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] > other.frontPtr[idx])
-                        {
-                            equal = true;
-                            break;
-                        } else
-                        {
-                            break;
-                        }
-                    }
-                }
-            } else if (queueSize > other.queueSize)
-            {
-                equal = true;
-                for(std::uint64_t idx = 0; idx < other.queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] > other.frontPtr[idx])
-                        {
-                            break;
-                        } else
-                        {
-                            equal = false;
-                            break;
-                        }
-                    }
-                }
-            } else
-            {
-                equal = false;
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] > other.frontPtr[idx])
-                        {
-                            equal = true;
-                            break;
-                        } else
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-
-            return equal;
+        [[nodiscard]] bool operator>(const VectorQueue &other) const {
+            return compare(other) > 0;
         }
 
-        [[nodiscard]] bool operator <= (const VectorQueue<TYPE, ALLOCATOR>& other)
-        {
-            bool equal;
-
-            if (queueSize == other.queueSize)
-            {
-                equal = true;
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] < other.frontPtr[idx])
-                        {
-                            break;
-                        } else
-                        {
-                            equal = false;
-                            break;
-                        }
-                    }
-                }
-            } else if (queueSize > other.queueSize)
-            {
-                equal = false;
-                for(std::uint64_t idx = 0; idx < other.queueSize; ++idx)
-                {
-                    if (frontPtr[idx] !=other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] < other.frontPtr[idx])
-                        {
-                            equal = true;
-                            break;
-                        } else
-                        {
-                            break;
-                        }
-                    }
-                }
-            } else
-            {
-                equal = true;
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] < other.frontPtr[idx])
-                        {
-                            break;
-                        } else
-                        {
-                            equal = false;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            return equal;
-        }
-
-        [[nodiscard]] bool operator < (const VectorQueue<TYPE, ALLOCATOR>& other)
-        {
-            bool equal;
-
-            if (queueSize == other.queueSize)
-            {
-                equal = false;
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] < other.frontPtr[idx])
-                        {
-                            equal = true;
-                            break;
-                        } else
-                        {
-                            break;
-                        }
-                    }
-                }
-            } else if (queueSize > other.queueSize)
-            {
-                equal = false;
-                for(std::uint64_t idx = 0; idx < other.queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] < other.frontPtr[idx])
-                        {
-                            equal = true;
-                            break;
-                        } else
-                        {
-                            break;
-                        }
-                    }
-                }
-            } else
-            {
-                equal = true;
-                for(std::uint64_t idx = 0; idx < queueSize; ++idx)
-                {
-                    if (frontPtr[idx] != other.frontPtr[idx])
-                    {
-                        if (frontPtr[idx] < other.frontPtr[idx])
-                        {
-                            break;
-                        } else
-                        {
-                            equal = false;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            return equal;
+        [[nodiscard]] bool operator>=(const VectorQueue &other) const {
+            return compare(other) >= 0;
         }
 
     private:
 
+        // Центральная точка роста: вызывается перед вставкой, когда хвост упёрся в endArray.
+        template<typename... Args>
+        void constructBack(Args &&...args) {
+            if (beginArray == nullptr) {
+                beginArray = allocator.allocate(1);
+                endArray   = beginArray + 1;
+                frontPtr   = beginArray;
+                backPtr    = beginArray;
+            } else if (queueSize == 0) {
+                // Очередь пуста — весь буфер свободен, просто начинаем с начала.
+                frontPtr = beginArray;
+                backPtr  = beginArray;
+            }
+
+            if (backPtr + 1 == endArray && queueSize > 0) {
+                ensureBackCapacity(); // бросает исключения, не портя состояние
+            }
+
+            if (queueSize == 0) {
+                new(frontPtr) value_type(std::forward<Args>(args)...);
+                backPtr = frontPtr;
+                queueSize = 1;
+            } else {
+                pointer next = backPtr + 1;
+                new(next) value_type(std::forward<Args>(args)...);
+                backPtr = next;
+                ++queueSize;
+            }
+        }
+
+        // Варианты: компактация на месте (слоты перед frontPtr пусты) или переезд в буфер вдвое больше.
+        void ensureBackCapacity() {
+            const difference_type buffer = frontPtr - beginArray;
+            if (buffer > 0) {
+                compact(static_cast<size_type>(buffer));
+                return;
+            }
+
+            const difference_type capacity = endArray - beginArray;
+            const difference_type newCapacity = capacity * 2;
+            if (newCapacity <= capacity) { // защита от переполнения
+                throw std::length_error("VectorQueue: capacity overflow");
+            }
+
+            pointer workArray = allocator.allocate(static_cast<size_type>(newCapacity));
+            pointer workIterator = workArray;
+            try {
+                for (pointer iter = frontPtr; iter != backPtr + 1; ++iter, ++workIterator) {
+                    new(workIterator) value_type(std::move(*iter));
+                }
+            } catch (...) {
+                // Откат: построенное в новом буфере — уничтожить.
+                destroyRange(workArray, workIterator);
+                allocator.deallocate(workArray, static_cast<size_type>(newCapacity));
+                // В старом буфере уничтожаем перемещённые-из элементы,
+                // неперемещённые остаются жить: [iter, backPtr + 1).
+                destroyRange(frontPtr, frontPtr + (workIterator - workArray));
+                frontPtr = frontPtr + (workIterator - workArray);
+                queueSize = static_cast<size_type>(backPtr + 1 - frontPtr);
+                throw;
+            }
+
+            destroyRange(frontPtr, backPtr + 1); // все перемещённые-из
+            allocator.deallocate(beginArray, static_cast<size_type>(capacity));
+            beginArray = workArray;
+            endArray   = beginArray + newCapacity;
+            frontPtr   = beginArray;
+            backPtr    = frontPtr + queueSize - 1;
+        }
+
+        // Сдвиг живых элементов в начало буфера.
+        // Каждый слот-приёмник пуст (освобождён pop или ещё не достигнут), поэтому
+        // везде placement-new, а не присваивание по уничтоженным/перемещённым объектам.
+        void compact(size_type buffer) {
+            size_type idx = 0;
+            try {
+                for (; idx < queueSize; ++idx) {
+                    pointer dest = beginArray + idx;
+                    pointer src  = dest + buffer;
+                    new(dest) value_type(std::move(*src));
+                    src->~value_type();
+                }
+            } catch (...) {
+                // Откат: построенное — уничтожить, сбойный источник — уничтожить,
+                // живой остаток — [buffer + idx + 1, backPtr + 1).
+                destroyRange(beginArray, beginArray + idx);
+                (beginArray + buffer + idx)->~value_type();
+                frontPtr = beginArray + buffer + idx + 1;
+                queueSize -= idx + 1;
+                throw;
+            }
+
+            frontPtr = beginArray;
+            backPtr  = beginArray + queueSize - 1;
+        }
+
+        void clearAndDeallocate() noexcept {
+            if (beginArray != nullptr) {
+                destroyRange(frontPtr, backPtr + 1);
+                allocator.deallocate(beginArray, static_cast<size_type>(endArray - beginArray));
+                queueSize  = 0;
+                beginArray = nullptr;
+                endArray   = nullptr;
+                frontPtr   = nullptr;
+                backPtr    = nullptr;
+            }
+        }
+
+        static void destroyRange(pointer first, pointer last) noexcept {
+            for (; first != last; ++first) {
+                first->~value_type();
+            }
+        }
+
+        // Откат конструктора при неудачном копировании элементов: объект остаётся пустым.
+        void finishFailedConstruction(pointer constructedEnd) {
+            destroyRange(beginArray, constructedEnd);
+            allocator.deallocate(beginArray, queueSize);
+            beginArray = endArray = frontPtr = backPtr = nullptr;
+            throw;
+        }
+
+        // Лексикографическое сравнение: поэлементно, короткая очередь — "меньше" при равном префиксе.
+        int compare(const VectorQueue &other) const {
+            const size_type commonSize = queueSize < other.queueSize ? queueSize : other.queueSize;
+            for (size_type idx = 0; idx < commonSize; ++idx) {
+                if (frontPtr[idx] < other.frontPtr[idx]) {
+                    return -1;
+                }
+                if (other.frontPtr[idx] < frontPtr[idx]) {
+                    return 1;
+                }
+            }
+            if (queueSize < other.queueSize) {
+                return -1;
+            }
+            if (queueSize > other.queueSize) {
+                return 1;
+            }
+            return 0;
+        }
+
         allocator_type allocator;
-        size_type queueSize;
-        pointer beginArray;
-        pointer endArray;
-        pointer frontPtr;
-        pointer backPtr;
+        size_type      queueSize;
+        pointer        beginArray;
+        pointer        endArray;
+        pointer        frontPtr;
+        pointer        backPtr;
     };
 
 }
-
 #endif //THREADPOOL_VECTOR_QUEUE_H
